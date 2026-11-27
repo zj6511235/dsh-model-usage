@@ -1,0 +1,11 @@
+# dsh-model-usage — one Host row and one Client bundle.
+#
+# refreshMs / lowBalanceThreshold / apiKeyEnv are optional; the defaults below
+# are the ones the Host falls back to when a field is omitted.
+- insert:
+    - id: dsh-model-usage
+      name: dsh-model-usage
+      config:
+        refreshMs: 60000
+        lowBalanceThreshold: 10
+        apiKeyEnv: DEEPSEEK_API_KEY

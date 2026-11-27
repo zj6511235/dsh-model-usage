@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Model usage and balance",
+    "description": "A readout under the composer shows the current model, this session's provider-reported token usage and the provider balance, and follows model switches automatically. Open it for the per-model split, reasoning effort, opt-in session spend and prices-based cost estimates: session spend starts on the current session, and any other session is read only after you tick it in Select sessions. Settings → Model usage turns the readout off, changes the refresh interval and edits per-model prices. Only tokens the provider reported in the session log are counted; no model request is made, and every amount is an estimate, not a provider bill.",
+    "detail": "docs/DETAIL.md"
+  }
+}

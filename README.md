@@ -30,6 +30,11 @@ DSH 的单条回复能看到 token，但用户真正想知道的是：
   - DeepSeek API Key：调用官方 `GET /user/balance`，展示总额、充值、赠送。若该 Key 只有推理权限、余额接口返回 401/403，会自动改用同一账户的平台余额，并在面板中标注来源，而不是直接报错。
   - WorkBuddy 国内版 / 国际版：读取本机 WorkBuddy 插件的只读状态路由，展示剩余积分与 3 天内到期积分。
   - 任意自定义 provider：通过插件配置 `balanceSources` 指向一个只读 JSON 接口。
+- **API 用量监控（详情弹窗新页签）**：点开胶囊后切到「API 监控」，会把**本机全部会话**的计费调用聚合成一张总览：
+  - 使用范围：工作区数、会话数、供应商数、模型数、活跃天数、调用次数；
+  - 累计 token 与按你设置单价换算的估算花费；
+  - 按模型 / 工作区 / 会话拆分，以及逐条调用记录（时间、模型、来源、token、次数）；
+  - 明确标注「仅本机」，不发起模型请求，不读取任何凭据。
 - **设置页**：`设置 → 模型用量`，可开关胶囊、调整自动刷新间隔、查看 DSH 已注册的全部模型来源及其余额接入状态，并编辑每个模型的估算单价。
 - **零依赖、零模型调用**：Host 半只使用 Node 内置能力与 DSH 既有服务。
 
@@ -122,6 +127,7 @@ WorkBuddy 那条路由属于另一个插件，未安装时这里会明确显示�
 
 ## 已知限制
 
+- **官方 API 看不到「谁在用」**：DeepSeek 官方 API 只提供账户余额（`GET /user/balance`），没有公开的「按用户 / 设备 / 密钥查询用量明细」接口。因此「同一个 API 有多少个人 / 多少台电脑在调用、各自的用量」**无法**从官方 API 获取。「API 监控」页签统计的只是**装了这个插件的本机** DSH 会话日志；其他人 / 其他电脑的调用除非也上报到同一个你能读取的地方，否则看不到。
 - **单独会话不是全部**：读数只跟随当前打开的会话；详情面板里的「会话消耗」默认也只读当前会话，需要看别的会话时在「选择会话」里勾选——选择器只读 header，勾选之前不会读任何日志。
 - **会话消耗按所选读取**：一次最多读 24 个勾选的会话，单个 5 秒超时、整页 12 秒预算；读到一半超时会标注「部分会话日志读取超时」，合计只包含已读到的会话，刷新即可重试。
 - **会话费用按模型分别计价**：一个会话里切换过模型时，各模型桶用自己的单价相加；只给部分模型填了单价时，未填单价的桶不参与计算。
@@ -139,7 +145,7 @@ node --check client.js
 node --test test/*.test.mjs
 ```
 
-纯逻辑测试覆盖用量折叠、余额归一化、来源映射与 Host 路由；`test/client.test.mjs` 用桩 `__ModuleLoader__` 载入 `client.js`，验证两个插槽的注册与首屏文案，不需要浏览器。真实渲染与真实供应商余额属于安装后的人工验证项。若运行环境不允许 `node --test` 派生子进程，可直接运行 `node test/usage.test.mjs`、`node test/balance.test.mjs`、`node test/host.test.mjs`、`node test/client.test.mjs`。架构与路由契约见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；插件详情页的配图在 [docs/preview.svg](docs/preview.svg)。
+纯逻辑测试覆盖用量折叠、API 监控聚合、余额归一化、来源映射与 Host 路由；`test/client.test.mjs` 用桩 `__ModuleLoader__` 载入 `client.js`，验证两个插槽的注册与首屏文案，不需要浏览器。真实渲染与真实供应商余额属于安装后的人工验证项。若运行环境不允许 `node --test` 派生子进程，可直接运行 `node test/usage.test.mjs`、`node test/balance.test.mjs`、`node test/overview.test.mjs`、`node test/host.test.mjs`、`node test/client.test.mjs`。架构与路由契约见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；插件详情页的配图在 [docs/preview.svg](docs/preview.svg)。
 
 ## License
 

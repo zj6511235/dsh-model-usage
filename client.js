@@ -165,6 +165,30 @@
           minutesAgo: '分钟前',
           hoursAgo: '小时前',
           dialogHint: '点击读数打开；按 Esc 关闭。',
+          tabUsage: '用量明细',
+          tabApi: 'API 监控',
+          apiTitle: 'API 用量监控',
+          apiNote: '仅统计本机 DSH 会话日志中供应商上报的 token；官方 API 不提供按用户/设备查询用量的接口，因此看不到其他电脑或账号的调用。',
+          apiScope: '使用范围',
+          apiDevice: '本机设备',
+          apiWorkspaces: '工作区',
+          apiSessions: '会话',
+          apiModels: '模型',
+          apiProviders: '供应商',
+          apiDays: '活跃天数',
+          apiTotalTokens: '累计 token',
+          apiEstimatedSpend: '估算花费',
+          apiRecords: '调用记录',
+          apiByModel: '按模型',
+          apiByWorkspace: '按工作区',
+          apiByDay: '按天',
+          apiNoData: '本机还没有可统计的调用记录。',
+          apiPartial: '部分会话日志读取超时，统计可能不完整；点「刷新」重试。',
+          apiReadScope: '仅本机',
+          apiTime: '时间',
+          apiSource: '来源',
+          apiCalls: '次',
+          apiOpen: '打开 API 监控',
         },
         en: {
           nav: 'Model usage',
@@ -288,6 +312,30 @@
           minutesAgo: 'min ago',
           hoursAgo: 'h ago',
           dialogHint: 'Open from the readout; press Esc to close.',
+          tabUsage: 'Usage',
+          tabApi: 'API monitor',
+          apiTitle: 'API usage monitor',
+          apiNote: 'Counts only provider-reported tokens in local DSH session logs. The official API has no per-user or per-device usage endpoint, so calls from other computers or accounts are not visible here.',
+          apiScope: 'Usage scope',
+          apiDevice: 'Local device',
+          apiWorkspaces: 'Workspaces',
+          apiSessions: 'Sessions',
+          apiModels: 'Models',
+          apiProviders: 'Providers',
+          apiDays: 'Active days',
+          apiTotalTokens: 'Total tokens',
+          apiEstimatedSpend: 'Estimated spend',
+          apiRecords: 'Call records',
+          apiByModel: 'By model',
+          apiByWorkspace: 'By workspace',
+          apiByDay: 'By day',
+          apiNoData: 'No billed call has been recorded on this device yet.',
+          apiPartial: 'Some session logs timed out, so the overview may be incomplete. Refresh to retry.',
+          apiReadScope: 'Local only',
+          apiTime: 'Time',
+          apiSource: 'Source',
+          apiCalls: 'calls',
+          apiOpen: 'Open API monitor',
         },
       }
 
@@ -534,6 +582,12 @@
         return requestJson(`${ROUTE}/session-list?current=${encodeURIComponent(currentId)}&limit=60`, 15_000)
       }
 
+      // The API-usage tab is opt-in: loading it reads local session logs on the
+      // Host and folds them into an all-local overview.
+      async function loadApiUsage(force) {
+        return requestJson(`${ROUTE}/api-usage${force === true ? '?refresh=1' : ''}`, 30_000)
+      }
+
       // --------------------------------------------------------------- format --
       function formatTokens(value) {
         const number = Number(value)
@@ -726,6 +780,17 @@
           fontSize: '12px',
           textDecoration: 'none',
         },
+        tabs: { display: 'flex', gap: '4px', borderBottom: '0.5px solid var(--dsw-alias-border-l1)' },
+        tab: (active) => ({
+          padding: '6px 12px',
+          border: 'none',
+          borderBottom: active ? '2px solid var(--dsw-alias-brand-primary)' : '2px solid transparent',
+          background: 'transparent',
+          color: active ? 'var(--dsw-alias-label-primary)' : 'var(--dsw-alias-label-tertiary)',
+          fontSize: '12px',
+          fontFamily: 'inherit',
+          cursor: 'pointer',
+        }),
         note: { margin: 0, fontSize: '11px', lineHeight: '17px', color: 'var(--dsw-alias-label-tertiary)' },
         warn: { color: 'var(--dsw-alias-label-caution)', fontSize: '12px' },
         error: { color: 'var(--dsw-alias-state-error-primary)', fontSize: '12px' },
@@ -1165,6 +1230,127 @@
         )
       }
 
+      // ------------------------------------------------------------ api monitor --
+      // One aggregate bucket's estimated spend, using the per-model prices the
+      // user already configured in Settings.
+      function bucketCost(bucket, prices) {
+        if (bucket === null || bucket === undefined) return null
+        return costOf(bucket, effectivePrice(bucket.model, prices))
+      }
+
+      function ApiMonitorSection({ copy, prices }) {
+        const [state, setState] = useState({ data: null, error: null, loading: true })
+        useEffect(() => {
+          let alive = true
+          void (async () => {
+            try {
+              const data = await loadApiUsage(false)
+              if (alive) setState({ data, error: null, loading: false })
+            } catch (error) {
+              if (alive) setState(previous => ({ data: previous.data, error, loading: false }))
+            }
+          })()
+          return () => { alive = false }
+        }, [])
+        const data = state.data
+        const scope = data?.scope ?? null
+        const totals = data?.totals ?? null
+        const byModel = Array.isArray(data?.byModel) ? data.byModel : []
+        const records = Array.isArray(data?.records) ? data.records : []
+        const modelCosts = byModel.map(bucket => bucketCost(bucket, prices))
+        const totalCost = modelCosts.reduce((sum, cost) => sum + (cost ?? 0), 0)
+        const anyCost = modelCosts.some(cost => cost !== null)
+        const complete = byModel.length > 0 && modelCosts.every(cost => cost !== null)
+
+        const scopeStats = [
+          { label: copy.apiWorkspaces, value: scope?.workspaces ?? 0 },
+          { label: copy.apiSessions, value: scope?.sessions ?? 0 },
+          { label: copy.apiProviders, value: scope?.providers ?? 0 },
+          { label: copy.apiModels, value: scope?.models ?? 0 },
+          { label: copy.apiDays, value: scope?.days ?? 0 },
+          { label: copy.apiCalls, value: scope?.records ?? 0 },
+        ]
+
+        return h('div', { style: S.card },
+          h('div', { style: S.row },
+            h('span', { style: { ...S.value, flex: 1 } }, copy.apiTitle),
+            h('span', { style: S.badge(true) }, copy.apiReadScope),
+            h('button', {
+              type: 'button',
+              style: S.button(false),
+              disabled: state.loading === true,
+              onClick: () => {
+                setState(previous => ({ ...previous, loading: true }))
+                void (async () => {
+                  try {
+                    const page = await loadApiUsage(true)
+                    setState({ data: page, error: null, loading: false })
+                  } catch (error) {
+                    setState(previous => ({ data: previous.data, error, loading: false }))
+                  }
+                })()
+              },
+            }, state.loading === true ? copy.refreshing : copy.refresh),
+          ),
+          h('p', { style: S.note }, copy.apiNote),
+          data?.device
+            ? h('p', { style: S.note }, `${copy.apiDevice}: ${data.device}`)
+            : null,
+          state.error !== null
+            ? h('p', { style: S.error }, `${copy.loadFailed}: ${errorText(state.error, copy)}`)
+            : null,
+          data?.partial === true
+            ? h('p', { style: S.warn }, copy.apiPartial)
+            : null,
+          state.loading === true && data === null
+            ? h('p', { style: S.note }, copy.loadingShort)
+            : scope === null || scope.records === 0
+              ? h('p', { style: S.note }, copy.apiNoData)
+              : h(React.Fragment, null,
+                h('div', { style: S.grid }, scopeStats.map(stat => h('div', { key: stat.label, style: S.stat },
+                  h('span', { style: S.label }, stat.label),
+                  h('span', { style: S.statValue }, String(stat.value)),
+                ))),
+                h('div', { style: { ...S.row, padding: '8px 0' } },
+                  h('span', { style: { ...S.value, flex: 1 } }, copy.apiTotalTokens),
+                  h('span', { style: S.label }, `${formatTokens(totals?.total)} ${copy.tokensUnit}`),
+                ),
+                h('div', { style: { ...S.row, padding: '0 0 8px' } },
+                  h('span', { style: { ...S.value, flex: 1 } }, copy.apiEstimatedSpend),
+                  h('span', {
+                    style: S.value,
+                    title: anyCost && complete === false ? copy.costPartial : undefined,
+                  }, anyCost ? `${complete ? '≈' : '≥'} ${formatCost(totalCost)}` : copy.costUnavailable),
+                ),
+                h('div', { style: S.label }, copy.apiByModel),
+                h('div', { style: S.list }, byModel.map((bucket, index) => h('div', { key: `${modelKey(bucket.provider, bucket.model)}\u0000${bucket.reasoningEffort ?? ''}`, style: S.listRow },
+                  h('div', { style: S.grow },
+                    h('div', { style: { ...S.value, ...S.ellipsis } }, bucket.modelName || bucket.model),
+                    h('div', { style: { ...S.providerId, ...S.ellipsis } }, `${bucket.providerName || bucket.provider} · ${bucket.model}`),
+                  ),
+                  h('div', { style: { textAlign: 'right', whiteSpace: 'nowrap' } },
+                    h('div', { style: { ...S.statValue, fontSize: '13px' } }, formatTokens(bucket.total)),
+                    h('div', { style: S.providerId }, modelCosts[index] === null
+                      ? `${bucket.calls} ${copy.apiCalls}`
+                      : `≈ ${formatCost(modelCosts[index])} · ${bucket.calls} ${copy.apiCalls}`),
+                  ),
+                ))),
+                h('div', { style: S.label }, copy.apiRecords),
+                h('div', { style: S.list }, records.slice(0, 40).map((record, index) => h('div', { key: `${record.sessionId}-${record.time ?? index}-${index}`, style: S.listRow },
+                  h('div', { style: S.grow },
+                    h('div', { style: { ...S.value, ...S.ellipsis } }, record.model),
+                    h('div', { style: { ...S.providerId, ...S.ellipsis } },
+                      `${record.provider} · ${record.cwd ?? copy.apiDevice} · ${record.time ? timeAgo(record.time, copy) : copy.unknown}`),
+                  ),
+                  h('div', { style: { textAlign: 'right', whiteSpace: 'nowrap' } },
+                    h('div', { style: { ...S.statValue, fontSize: '13px' } }, formatTokens(record.total)),
+                    h('div', { style: S.providerId }, `${record.calls} ${copy.apiCalls}`),
+                  ),
+                ))),
+              ),
+        )
+      }
+
       // ------------------------------------------------------------------ dialog --
       function UsageDialog({ sessionId, data, error, loading, refresh, onClose, copy }) {
         const panelRef = useRef(null)
@@ -1177,6 +1363,7 @@
         const [selected, setSelected] = useState(() => (typeof sessionId === 'string' && sessionId.length > 0 ? [sessionId] : []))
         const [sessions, setSessions] = useState({ data: null, error: null, loading: true })
         const [picker, setPicker] = useState({ open: false, data: null, error: null, loading: false, tried: false })
+        const [tab, setTab] = useState('usage')
         const selectionKey = selected.join(',')
 
         useEffect(() => {
@@ -1294,7 +1481,7 @@
         }, [onClose])
 
         const model = data?.model ?? null
-        const body = !data && loading
+        const usageBody = !data && loading
           ? h('p', { style: S.note }, copy.loadingShort)
           : !data && error
             ? h('div', { style: S.card },
@@ -1336,6 +1523,25 @@
               }),
               h('p', { style: S.note }, copy.note),
             )
+        const body = h(React.Fragment, null,
+          h('div', { style: S.tabs },
+            h('button', {
+              type: 'button',
+              style: S.tab(tab === 'usage'),
+              'aria-pressed': tab === 'usage',
+              onClick: () => setTab('usage'),
+            }, copy.tabUsage),
+            h('button', {
+              type: 'button',
+              style: S.tab(tab === 'api'),
+              'aria-pressed': tab === 'api',
+              onClick: () => setTab('api'),
+            }, copy.tabApi),
+          ),
+          tab === 'api'
+            ? h(ApiMonitorSection, { copy, prices })
+            : usageBody,
+        )
 
         const overlay = h('div', {
           ref: overlayRef,

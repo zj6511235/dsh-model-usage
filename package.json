@@ -3,7 +3,7 @@
   "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "Live per-model token usage and provider balance for the current DeepSeek Harness session, right under the composer.",
+  "description": "Live per-model token usage and provider balance under the composer, plus an all-local API monitor tab that aggregates token usage, spend and usage scope by device/workspace, model and day.",
   "license": "MIT",
   "author": "zj6511235",
   "repository": {
@@ -43,7 +43,7 @@
   ],
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "check": "node --check index.js && node --check client.js && node --check lib/usage.js && node --check lib/balance.js && npm test"
+    "check": "node --check index.js && node --check client.js && node --check lib/usage.js && node --check lib/balance.js && node --check lib/overview.js && npm test"
   },
   "dsh": {
     "bundle": {

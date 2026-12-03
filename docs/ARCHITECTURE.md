@@ -12,6 +12,7 @@
 dsh-model-usage/
   index.js          Host 半：路由、日志折叠、余额解析、缓存
   lib/usage.js      纯函数：Session 日志 → token 用量 + 分模型拆分
+  lib/overview.js   纯函数：多个 Session 日志 → API 用量监控总览
   lib/balance.js    纯函数：供应商余额响应 → 统一行模型
   client.js         浏览器半：输入框胶囊、详情弹窗、设置页
   cordis.patch.yml  DSH bundle 补丁
@@ -175,6 +176,36 @@ Host 半 `inject = ['webServer', 'connection', 'sessionQuery']`：分别提供�
 - 缓存键是排序后的 id 列表，不同选择互不影响；60 秒缓存只存完整结果，`refresh=1` 绕过。
 - `ids` 里非法的片段会被丢弃；整个参数没有留下任何合法 id 时返回 400。
 
+### `GET /api-usage?refresh=1`
+
+「API 监控」页签的数据源。**显式选择加入**：打开该页签时才读取本机会话日志。官方 API 没有按用户/设备查询用量的接口，所以这里只聚合本机 DSH 会话日志，界面明确标注「仅本机」。
+
+流程：`listSessions()` 取 header（只元数据）→ 过滤 `isSeeded` fork、按创建时间倒序取前 `OVERVIEW_MAX_SESSIONS=200` 个 → 并发上限 6、单会话 5 秒超时、整页预算 20 秒读日志 → `lib/overview.js` 折叠成逐条记录与按 provider / model / day / workspace / session 的聚合。最多保留 5000 条明细，但聚合覆盖全部记录。
+
+```json
+{
+  "version": "0.3.0",
+  "generatedAt": 1760000000000,
+  "device": "my-pc",
+  "partial": false,
+  "inspected": 12,
+  "scope": { "records": 40, "providers": 2, "models": 3, "sessions": 12, "workspaces": 4, "days": 7, "firstTime": 1760000000000, "lastTime": 1760086400000 },
+  "totals": { "input": 1, "output": 2, "cacheRead": 3, "cacheWrite": 0, "calls": 40, "total": 6, "sessions": 12, "workspaces": 4 },
+  "byModel": [{ "provider": "deepseek-official", "model": "deepseek-chat", "modelName": "DeepSeek-V4.1-Flash", "providerName": "DeepSeek", "total": 6, "calls": 40, "sessions": 12, "workspaces": 4 }],
+  "byProvider": [],
+  "byDay": [],
+  "byWorkspace": [],
+  "bySession": [{ "sessionId": "…", "title": "…", "cwd": "…", "time": 1760000000000, "total": 6, "calls": 40, "sessions": 1, "workspaces": 1 }],
+  "records": [{ "sessionId": "…", "cwd": "…", "time": 1760000000000, "provider": "…", "model": "…", "input": 1, "output": 2, "total": 6, "calls": 1 }],
+  "lowBalanceThreshold": 10
+}
+```
+
+- `partial: true` 表示部分日志超时，聚合可能不完整，界面提示刷新；部分结果不写缓存。
+- 完整结果缓存 60 秒，`refresh=1` 绕过。
+- fork 继承的日志被排除，避免把父会话的请求重复计费。
+- `device` 取自 `node:os.hostname()`，只作为「本机设备」标签，不含任何凭据。
+
 ### 方法、信任与长度
 
 - 先调用 `connection.requestRejection(req)`；不可用时 fail-closed 403。
@@ -200,6 +231,18 @@ Host 半 `inject = ['webServer', 'connection', 'sessionQuery']`：分别提供�
 归属使用**请求头**（真正跑过的模型），标题使用**最新选择**（切换后立即显示新模型）。分模型桶的键是 `provider + model + reasoningEffort`，因此同一模型的 low/high 挡位各占一行，不会混在一起。切换后新模型显示 0、旧模型保留已产生的用量，二者都出现在分模型列表中。
 
 缓存命中率 = `cacheRead / (input + cacheRead + cacheWrite)`；无输入时返回 null，界面显示 `—`。
+
+## API 监控总览
+
+`lib/overview.js` 是纯函数，输入多个 `{id, cwd, events}` 会话条目：
+
+1. `foldUsageRecords`：逐条遍历事件，遇到 `request/header` 记下真正跑过的模型，遇到带 `usage` 的 `assistant/message` 产生一条记录（sessionId、cwd、时间、provider/model/effort、四个 token 计数、total、calls）。只有选择的 `model/selection` 而没有实际请求不会产生记录。
+2. `aggregateOverview`：按 provider、model(+effort)、本地日、工作区、会话分桶，每桶累计 token/calls 并统计不同会话数与不同工作区数；`scope` 给出记录数、供应商/模型/会话/工作区/天数与时间范围。
+3. `foldOverview` 把聚合与明细拼起来；明细最多返回 `maxRecords` 条，但聚合覆盖全部记录，避免「截断的明细误导合计」。
+
+浏览器侧把每个模型桶按设置里的单价换算成估算花费：与现有费用逻辑一致，只有全部桶都有单价才用 `≈`，否则 `≥`；金额求和按模型桶而非「总 token × 单一单价」。
+
+**边界**：官方 API 没有按用户/设备查询用量的接口，这个总览只代表本机，界面和文档都明确标注，不把它当作跨设备账单。
 
 ## 余额来源解析
 
@@ -286,24 +329,26 @@ Host 半 `inject = ['webServer', 'connection', 'sessionQuery']`：分别提供�
 
 ## 测试
 
-`test/usage.test.mjs`、`test/balance.test.mjs`、`test/host.test.mjs`、`test/client.test.mjs` 使用 Node 内置 `node:test`，无第三方依赖：
+`test/usage.test.mjs`、`test/balance.test.mjs`、`test/overview.test.mjs`、`test/host.test.mjs`、`test/client.test.mjs` 使用 Node 内置 `node:test`，无第三方依赖：
 
 - 用量折叠：多模型、缓存字段、缺失 usage、总量优先、推理挡位分桶。
+- API 监控折叠：逐条记录归属、按 provider/model/工作区/天/会话聚合、明细上限不影响合计、空会话。
 - 余额归一化：账户双钱包、API Key 余额、WorkBuddy 积分、自定义点路径、非法配置。
-- Host 路由：mock context 走完整 `apply()`，覆盖 summary、providers、方法闸、sessionId 校验、余额缓存、错误映射，以及 `/sessions` 的“只读所选 id”、空选择不读日志、fork 跳过、缓存与 `partial` 不缓存，还有 `/session-list` 的工作区过滤与 header-only 读取。
+- Host 路由：mock context 走完整 `apply()`，覆盖 summary、providers、方法闸、sessionId 校验、余额缓存、错误映射，以及 `/sessions` 的“只读所选 id”、空选择不读日志、fork 跳过、缓存与 `partial` 不缓存，`/session-list` 的工作区过滤与 header-only 读取，还有 `/api-usage` 的本机聚合、fork 排除、缓存与 `refresh=1`。
 - Client 模块：用桩 `__ModuleLoader__`、React 与 `slots` 载入 `client.js`，验证模块 id、两个插槽的注册参数、胶囊首屏文案、设置页文案、中英文案键集合一致，以及浏览器不再请求「读全部会话」。
 
 真实渲染（布局、主题、滚动）、真实供应商余额与 WorkBuddy 路由属于安装后的人工验证项。运行方式：
 
 ```sh
-node --check index.js && node --check client.js
+node --check index.js && node --check client.js && node --check lib/overview.js
 node test/usage.test.mjs
 node test/balance.test.mjs
+node test/overview.test.mjs
 node test/host.test.mjs
 node test/client.test.mjs
 ```
 
-`npm test` 会以子进程方式跑完四个文件；在受限沙箱里 `node --test` 无法 spawn 子进程时，可直接运行上面的单文件命令。
+`npm test` 会以子进程方式跑完五个文件；在受限沙箱里 `node --test` 无法 spawn 子进程时，可直接运行上面的单文件命令。
 
 `.github/workflows/validate.yml` 在 push 与 PR 上跑同一套检查（清单字段、`node --check`、四个测试文件），所以仓库首页的 CI 徽章与上面的本地命令等价。
 

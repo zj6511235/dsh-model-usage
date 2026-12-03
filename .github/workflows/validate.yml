@@ -22,9 +22,11 @@ jobs:
           node --check client.js
           node --check lib/usage.js
           node --check lib/balance.js
+          node --check lib/overview.js
       - name: Unit tests
         run: |
           node test/usage.test.mjs
           node test/balance.test.mjs
+          node test/overview.test.mjs
           node test/host.test.mjs
           node test/client.test.mjs

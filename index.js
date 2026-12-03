@@ -7,7 +7,9 @@
  * only safe figures to the browser.
  */
 import { readFileSync } from 'node:fs'
+import { hostname } from 'node:os'
 import { cacheHitRate, createUsage, foldSessionUsage } from './lib/usage.js'
+import { foldOverview } from './lib/overview.js'
 import {
   BalanceShapeError,
   balanceSourceFor,
@@ -39,7 +41,21 @@ const SESSIONS_MAX_IDS = 24
 const SESSION_LIST_MAX = 80
 const SESSION_READ_CONCURRENCY = 6
 const SESSION_ID_PATTERN = /^[A-Za-z0-9._:-]{1,160}$/
+/** Upper bounds for the all-local-sessions overview; it is an explicit opt-in view. */
+const OVERVIEW_MAX_SESSIONS = 200
+const OVERVIEW_MAX_RECORDS = 5_000
+const OVERVIEW_BUDGET_MS = 20_000
 const ROOT = new URL('./', import.meta.url)
+
+/** A stable local device label for this machine, safe to send to the browser. */
+function localDevice() {
+  try {
+    const name = typeof hostname === 'function' ? hostname() : ''
+    return name.length > 0 && name.length <= 120 ? name : 'this-device'
+  } catch {
+    return 'this-device'
+  }
+}
 
 /** The version the account client metadata reports. */
 function readVersion() {
@@ -737,6 +753,99 @@ export function apply(ctx, config) {
     return value
   }
 
+  /**
+   * The API-usage overview. Opt-in: it reads local session headers first, then
+   * the logs of the billed sessions up to a hard budget. It never calls a model
+   * and never contacts a provider usage endpoint (the official API has none).
+   */
+  let overviewCache
+  const overviewFor = async (refresh) => {
+    const now = Date.now()
+    if (refresh !== true && overviewCache !== undefined && now - overviewCache.at < SESSIONS_CACHE_MS) {
+      return overviewCache.value
+    }
+    const query = ctx.get('sessionQuery')
+    if (query === undefined || typeof query.listSessions !== 'function' || typeof query.readSession !== 'function') {
+      return {
+        status: 200,
+        body: { version: VERSION, generatedAt: now, device: localDevice(), reason: 'not-installed', sessions: [], records: [] },
+      }
+    }
+    const records = await sessionRecords()
+    const headers = new Map()
+    for (const record of records ?? []) {
+      if (typeof record?.header?.id === 'string') headers.set(record.header.id, record.header)
+    }
+    // Only logs that actually contain a billed request matter; headers are
+    // metadata only. Fork-inherited logs would double count their parent.
+    const eligible = [...headers.values()]
+      .filter(record => record.isSeeded !== true)
+      .sort((left, right) => (right.createdAt ?? 0) - (left.createdAt ?? 0))
+      .slice(0, OVERVIEW_MAX_SESSIONS)
+
+    const deadline = now + OVERVIEW_BUDGET_MS
+    let partial = false
+    const titles = await titlesFor(query, eligible.map(record => record.id))
+    const entries = await mapLimit(eligible, SESSION_READ_CONCURRENCY, async (record) => {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) {
+        partial = true
+        return null
+      }
+      const timeout = Math.max(1_000, Math.min(SESSION_READ_TIMEOUT_MS, remaining))
+      try {
+        const snapshot = await withDeadline(Promise.resolve(query.readSession(record.id)), timeout)
+        if (!Array.isArray(snapshot?.events) || snapshot.events.length === 0) return null
+        return {
+          id: record.id,
+          cwd: typeof record.cwd === 'string' && record.cwd.length > 0 ? record.cwd : null,
+          events: snapshot.events,
+        }
+      } catch {
+        partial = true
+        return null
+      }
+    })
+    const folded = foldOverview(entries.filter(entry => entry !== null), { maxRecords: OVERVIEW_MAX_RECORDS })
+    // Model display names, enriched once for the overview rows.
+    const [byModel, byProvider] = await Promise.all([
+      Promise.all(folded.byModel.map(async bucket => ({
+        ...bucket,
+        providerName: names.providerName(bucket.provider),
+        modelName: await names.modelName(bucket.provider, bucket.model),
+      }))),
+      Promise.all(folded.byProvider.map(async bucket => ({
+        ...bucket,
+        providerName: names.providerName(bucket.provider),
+      }))),
+    ])
+    const value = {
+      status: 200,
+      body: {
+        version: VERSION,
+        generatedAt: Date.now(),
+        device: localDevice(),
+        reason: partial ? 'partial' : null,
+        partial,
+        inspected: eligible.length,
+        scope: folded.scope,
+        totals: folded.totals,
+        byModel,
+        byProvider,
+        byDay: folded.byDay,
+        byWorkspace: folded.byWorkspace,
+        bySession: folded.bySession.map(session => ({
+          ...session,
+          title: titles.get(session.sessionId) ?? null,
+        })),
+        records: folded.records,
+        lowBalanceThreshold: resolved.lowBalanceThreshold,
+      },
+    }
+    if (partial !== true) overviewCache = { at: Date.now(), value }
+    return value
+  }
+
   const providersPayload = async () => {
     const list = names.providers()
     return {
@@ -815,6 +924,16 @@ export function apply(ctx, config) {
             sendJson(res, result.status, result.body, head)
           }).catch((error) => {
             console.warn(`[dsh-model-usage] summary failed: ${errorCode(error)}`)
+            sendJson(res, 500, { error: 'internal' }, head)
+          })
+          return
+        }
+        if (route === '/api-usage') {
+          const refresh = url.searchParams.get('refresh') === '1'
+          void overviewFor(refresh).then((result) => {
+            sendJson(res, result.status, result.body, head)
+          }).catch((error) => {
+            console.warn(`[dsh-model-usage] api-usage failed: ${errorCode(error)}`)
             sendJson(res, 500, { error: 'internal' }, head)
           })
           return

@@ -387,6 +387,54 @@ test('a rejected API key with no signed-in account keeps the key error', async (
   }
 })
 
+test('api-usage folds all local sessions into one overview', async () => {
+  const { ctx, handler } = await mount()
+  // Two billed sessions plus a fork that must not double count.
+  ctx.sessionQuery.listSessions = () => Promise.resolve([
+    { header: { id: 'session-1', createdAt: 2, isSeeded: false, cwd: 'C:/work/a' } },
+    { header: { id: 'session-2', createdAt: 1, isSeeded: false, cwd: 'C:/work/b' } },
+    { header: { id: 'session-fork', createdAt: 3, isSeeded: true, cwd: 'C:/work/a' } },
+  ])
+  let forkRead = 0
+  ctx.sessionQuery.readSession = async (sessionId) => {
+    if (sessionId === 'session-fork') forkRead += 1
+    return {
+      events: [
+        event('request/header', { header: { config: { provider: 'deepseek-account', model: 'deepseek-flash' } } }),
+        event('assistant/message', { usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } }, 1_700_000_000_000),
+      ],
+    }
+  }
+  const result = await callRoute(handler, { url: `${ROUTE_PREFIX}/api-usage` })
+  assert.equal(result.status, 200)
+  assert.equal(forkRead, 0, 'fork-inherited logs are excluded')
+  assert.equal(result.body.scope.sessions, 2)
+  assert.equal(result.body.scope.workspaces, 2)
+  assert.equal(result.body.totals.total, 30)
+  assert.equal(result.body.totals.calls, 2)
+  assert.equal(result.body.byModel[0].modelName, 'DeepSeek-V4.1-Flash')
+  assert.equal(result.body.records.length, 2)
+  assert.equal(result.body.partial, false)
+  assert.ok(typeof result.body.device === 'string' && result.body.device.length > 0)
+})
+
+test('api-usage refresh bypasses its cache', async () => {
+  const { ctx, handler } = await mount()
+  let reads = 0
+  ctx.sessionQuery.listSessions = () => Promise.resolve([
+    { header: { id: 'session-1', createdAt: 1, isSeeded: false, cwd: 'C:/work' } },
+  ])
+  ctx.sessionQuery.readSession = async () => {
+    reads += 1
+    return { events: deepseekEvents }
+  }
+  await callRoute(handler, { url: `${ROUTE_PREFIX}/api-usage` })
+  await callRoute(handler, { url: `${ROUTE_PREFIX}/api-usage` })
+  assert.equal(reads, 1)
+  await callRoute(handler, { url: `${ROUTE_PREFIX}/api-usage?refresh=1` })
+  assert.equal(reads, 2)
+})
+
 test('a DeepSeek API-key session sends the credential only in the request header', async () => {
   const originalFetch = globalThis.fetch
   let authorization
